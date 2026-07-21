@@ -1,0 +1,1662 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Dino Runner</title>
+<style>
+    /* ========== 全局样式 ========== */
+    * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+    }
+
+    body {
+        background: #f7f7f7;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-height: 100vh;
+        font-family: 'Courier New', Courier, monospace;
+        /* 移动端禁止选中和触摸动作 */
+        user-select: none;
+        -webkit-user-select: none;
+        touch-action: none;
+        -webkit-touch-callout: none;
+    }
+
+    .game-container {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .game-header {
+        text-align: center;
+        color: #535353;
+    }
+
+    .game-header h1 {
+        font-size: 22px;
+        font-weight: bold;
+        letter-spacing: 2px;
+        margin-bottom: 2px;
+    }
+
+    .game-header .controls {
+        font-size: 12px;
+        color: #757575;
+    }
+
+    /* 控制面板 */
+    .control-panel {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        flex-wrap: wrap;
+        justify-content: center;
+        padding: 6px 12px;
+        background: #fff;
+        border: 1px solid #ddd;
+        border-radius: 6px;
+        max-width: 100%;
+    }
+
+    .control-panel label {
+        font-size: 11px;
+        color: #535353;
+        white-space: nowrap;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+    }
+
+    .control-panel input[type="range"] {
+        width: 80px;
+        accent-color: #535353;
+    }
+
+    .control-panel .val {
+        display: inline-block;
+        width: 28px;
+        text-align: center;
+        font-size: 11px;
+    }
+
+    .control-panel .cheat-label {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11px;
+        color: #e67e22;
+        cursor: pointer;
+    }
+
+    .control-panel input[type="checkbox"] {
+        accent-color: #e67e22;
+    }
+
+    /* Canvas 响应式缩放：保持 800:250 比例 */
+    canvas {
+        display: block;
+        max-width: 100%;
+        height: auto;
+        border: 1px solid #ddd;
+        border-radius: 4px;
+        background: #fff;
+    }
+</style>
+</head>
+<body>
+
+<div class="game-container">
+    <!-- 画布外标题和操作说明 -->
+    <div class="game-header">
+        <h1>🦖 Dino Runner</h1>
+        <p class="controls">空格 / ↑ 跳跃 &nbsp;|&nbsp; ↓ 下蹲 &nbsp;|&nbsp; P 暂停</p>
+    </div>
+
+    <!-- 参数调节面板 -->
+    <div class="control-panel">
+        <label>🚀 速度
+            <input type="range" id="speedSlider" min="0.3" max="10.0" step="0.1" value="1.0">
+            <span class="val" id="speedVal">1.0×</span>
+        </label>
+        <label>🦘 跳跃
+            <input type="range" id="jumpSlider" min="0.3" max="3.0" step="0.1" value="1.0">
+            <span class="val" id="jumpVal">1.0×</span>
+        </label>
+        <label class="cheat-label">
+            <input type="checkbox" id="cheatCheckbox"> 🤖 自动躲避
+        </label>
+    </div>
+
+    <!-- 游戏画布 -->
+    <canvas id="game" width="800" height="250"></canvas>
+</div>
+
+<script>
+/* ==========================================================================
+   Chrome 离线小恐龙跑酷游戏 — 单文件完整版
+   操作：空格/上方向键 = 跳跃 | 下方向键 = 下蹲 | P = 暂停
+   移动端：点击上半屏 = 跳跃 | 下滑 = 下蹲
+   所有代码纯原生实现，无外部依赖
+   ========================================================================== */
+
+// ==================== 配置常量模块 ====================
+const CONFIG = {
+    // 画布
+    CANVAS_WIDTH:  800,
+    CANVAS_HEIGHT: 250,
+
+    // 地面
+    GROUND_Y: 200,          // 地面线 Y 坐标（从画布顶部算）
+
+    // 恐龙
+    DINO_X:         80,     // 恐龙固定 X 坐标
+    DINO_WIDTH:     44,     // 恐龙绘制宽度
+    DINO_HEIGHT:    47,     // 恐龙绘制高度
+    DINO_GROUND_Y:  153,    // 恐龙站立时顶部 Y 坐标 (= GROUND_Y - DINO_HEIGHT)
+
+    // 物理（像素/毫秒）
+    GRAVITY:        0.003,  // 重力加速度
+    JUMP_VELOCITY:  -0.7,   // 起跳速度（负值=向上）
+
+    // 游戏速度（像素/毫秒）— 渐快，最高到 3× 初始速度
+    BASE_SPEED:     0.3,    // 初始速度
+    MAX_SPEED:      0.9,    // 速度上限（3× 初始速度）
+    SPEED_RAMP:     1500,   // 速度渐快坡度：达到此分数时接近上限
+
+    // 分数
+    SCORE_INTERVAL: 100,    // 每 100ms 增加 1 分
+    DAY_NIGHT_PTS:  500,    // 日夜切换间隔（分）
+
+    // 障碍物 — 间距和生成间隔随速度动态收缩
+    MIN_GAP:        300,    // 障碍物初始最小间距（像素），后期缩至 180
+    MIN_GAP_MIN:    180,    // 最小间距下限
+    SPAWN_MIN_MS:   800,    // 最短生成间隔初始值（毫秒），后期缩至 250
+    SPAWN_MAX_MS:   2500,   // 最长生成间隔初始值（毫秒），后期缩至 800
+    SPAWN_MIN_FLOOR: 250,   // 最短生成间隔下限
+    SPAWN_MAX_FLOOR: 800,   // 最长生成间隔下限
+    BIRD_HIGH_Y:    140,    // 高空飞鸟 Y（站立会撞，必须下蹲从下方通过；跳跃反而会撞）
+    BIRD_MID_Y:     150,    // 中空飞鸟 Y（跳跃或下蹲均可躲避）
+    BIRD_LOW_Y:     162,    // 低空飞鸟 Y（站立/下蹲都会撞，必须跳跃从上方越过）
+    CACTUS_GROUND_Y: 200,   // 仙人掌底部 Y（= GROUND_Y，站立在地面上）
+
+    // 动画
+    RUN_FRAME_MS:   100,    // 奔跑帧切换间隔（毫秒）
+    BIRD_FRAME_MS:  200,    // 飞鸟翅膀帧间隔
+
+    // 地面
+    GROUND_PERIOD:  24,     // 地面颗粒循环周期（像素）
+
+    // 云朵
+    CLOUD_MIN_Y:    30,     // 云朵最高位置
+    CLOUD_MAX_Y:    100,    // 云朵最低位置
+    CLOUD_MIN_W:    40,     // 云朵最小宽度
+    CLOUD_MAX_W:    80,     // 云朵最大宽度
+    CLOUD_SPEED_1:  0.15,   // 远层云速度系数
+    CLOUD_SPEED_2:  0.3,    // 近层云速度系数
+    CLOUD_COUNT:    5,      // 每层云朵数量
+};
+
+// ==================== 游戏状态模块 ====================
+const STATE = {
+    IDLE:       'idle',
+    PLAYING:    'playing',
+    PAUSED:     'paused',
+    GAME_OVER:  'game_over',
+};
+
+// 游戏全局状态对象
+const game = {
+    state:      STATE.IDLE,
+    score:      0,
+    highScore:  0,
+    speed:      CONFIG.BASE_SPEED,
+    isNight:    false,
+    frameCount: 0,
+    lastTime:   0,
+    scoreAcc:   0,          // 分数累加器（毫秒）
+
+    // 恐龙
+    dino: {
+        y:       CONFIG.DINO_GROUND_Y,  // 恐龙顶部 Y
+        vy:      0,                     // 垂直速度
+        state:   'stand',               // stand | run | jump | crouch
+        runFrame: 0,                    // 奔跑帧 (0/1)
+        runTimer: 0,                    // 奔跑帧计时器
+    },
+
+    // 输入
+    keys: {
+        jump:   false,     // 跳跃键是否按下
+        crouch: false,     // 下蹲键是否按下
+        pause:  false,     // 暂停键是否按下（上一帧状态）
+    },
+
+    // 场景
+    groundOffset: 0,       // 地面滚动偏移量
+    clouds: [],            // 云朵数组 [{x, y, w, speedMul}]
+
+    // 障碍物
+    obstacles: [],         // 活跃障碍物数组
+    spawnTimer: 0,         // 生成计时器（毫秒计数）
+    nextSpawn: 0,          // 下次生成倒计时（毫秒）
+
+    // 碰撞
+    flashTimer: 0,         // 碰撞闪烁计时器（>0 时绘制白色叠加）
+
+    // 参数调节
+    speedMul:   1.0,       // 速度倍率
+    jumpMul:    1.0,       // 跳跃高度倍率
+    cheatAuto:  false,     // 自动躲避作弊开关
+};
+
+// ==================== 工具函数 ====================
+
+/** 加载最高分 */
+function loadHighScore() {
+    try {
+        const val = localStorage.getItem('dinoHighScore');
+        return val ? parseInt(val, 10) || 0 : 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+/** 保存最高分 */
+function saveHighScore(score) {
+    try {
+        localStorage.setItem('dinoHighScore', String(score));
+    } catch (e) {
+        // localStorage 不可用时静默忽略
+    }
+}
+
+// ==================== 输入控制模块 ====================
+
+function setupInput() {
+    // 键盘按下
+    window.addEventListener('keydown', (e) => {
+        // 阻止游戏相关按键的默认行为（防止页面滚动）
+        if (e.code === 'Space' || e.code === 'ArrowUp' ||
+            e.code === 'ArrowDown' || e.code === 'KeyP') {
+            e.preventDefault();
+        }
+
+        // 处理游戏按键
+        if (e.code === 'Space' || e.code === 'ArrowUp') {
+            handleJump();
+        }
+        if (e.code === 'ArrowDown') {
+            game.keys.crouch = true;
+        }
+        if (e.code === 'KeyP') {
+            handlePause();
+        }
+    });
+
+    // 键盘松开
+    window.addEventListener('keyup', (e) => {
+        if (e.code === 'Space' || e.code === 'ArrowUp' ||
+            e.code === 'ArrowDown' || e.code === 'KeyP') {
+            e.preventDefault();
+        }
+        if (e.code === 'ArrowDown') {
+            game.keys.crouch = false;
+        }
+    });
+
+    // 触摸事件（移动端）
+    const canvas = document.getElementById('game');
+
+    canvas.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        const touch = e.touches[0];
+        const rect = canvas.getBoundingClientRect();
+        // 计算触摸点在 canvas 逻辑坐标中的 Y 值
+        const scaleY = CONFIG.CANVAS_HEIGHT / rect.height;
+        const touchY = (touch.clientY - rect.top) * scaleY;
+
+        // 点击上半屏 = 跳跃
+        if (touchY < CONFIG.CANVAS_HEIGHT / 2) {
+            handleJump();
+        } else {
+            // 点击下半屏 = 下蹲
+            game.keys.crouch = true;
+        }
+    }, { passive: false });
+
+    canvas.addEventListener('touchend', (e) => {
+        e.preventDefault();
+        game.keys.crouch = false;
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+    }, { passive: false });
+
+    // 失焦自动暂停
+    window.addEventListener('blur', () => {
+        if (game.state === STATE.PLAYING) {
+            game.state = STATE.PAUSED;
+        }
+    });
+
+    // 速度滑条
+    const speedSlider = document.getElementById('speedSlider');
+    const speedVal = document.getElementById('speedVal');
+    speedSlider.addEventListener('input', () => {
+        game.speedMul = parseFloat(speedSlider.value);
+        speedVal.textContent = game.speedMul.toFixed(1) + '×';
+    });
+
+    // 跳跃高度滑条
+    const jumpSlider = document.getElementById('jumpSlider');
+    const jumpVal = document.getElementById('jumpVal');
+    jumpSlider.addEventListener('input', () => {
+        game.jumpMul = parseFloat(jumpSlider.value);
+        jumpVal.textContent = game.jumpMul.toFixed(1) + '×';
+    });
+
+    // 自动躲避作弊开关
+    const cheatCheckbox = document.getElementById('cheatCheckbox');
+    cheatCheckbox.addEventListener('change', () => {
+        game.cheatAuto = cheatCheckbox.checked;
+    });
+}
+
+/** 跳跃处理 */
+function handleJump() {
+    if (game.state === STATE.IDLE) {
+        // 待机状态：按空格开始游戏
+        startGame();
+        return;
+    }
+    if (game.state === STATE.GAME_OVER) {
+        // 结束状态：按空格重新开始
+        resetGame();
+        return;
+    }
+    // 游戏中：触发跳跃（仅在地面时有效）
+    if (game.state === STATE.PLAYING) {
+        const onGround = game.dino.y >= CONFIG.DINO_GROUND_Y;
+        if (onGround && !game.keys.crouch) {
+            game.dino.vy = CONFIG.JUMP_VELOCITY * game.jumpMul;
+            game.dino.state = 'jump';
+        }
+    }
+}
+
+/** 暂停处理 */
+function handlePause() {
+    if (game.state === STATE.PLAYING) {
+        game.state = STATE.PAUSED;
+    } else if (game.state === STATE.PAUSED) {
+        game.state = STATE.PLAYING;
+        game.lastTime = performance.now(); // 防止 delta-time 跳帧
+    }
+}
+
+// ==================== 游戏流程 ====================
+
+/** 开始新游戏 */
+function startGame() {
+    game.state = STATE.PLAYING;
+    game.score = 0;
+    game.speed = CONFIG.BASE_SPEED;
+    game.isNight = false;
+    game.scoreAcc = 0;
+
+    // 重置恐龙
+    game.dino.y = CONFIG.DINO_GROUND_Y;
+    game.dino.vy = 0;
+    game.dino.state = 'run';
+    game.dino.runFrame = 0;
+    game.dino.runTimer = 0;
+
+    // 重置碰撞
+    game.flashTimer = 0;
+
+    // 重置场景
+    game.groundOffset = 0;
+    initClouds();
+
+    // 重置障碍物
+    game.obstacles = [];
+    game.spawnTimer = 0;
+    game.nextSpawn = getSpawnInterval();
+
+    // 重置计时器：设为 0 让 gameLoop 自动对齐下一个 rAF timestamp
+    game.lastTime = 0;
+}
+
+/** 初始化云朵（双层视差） */
+function initClouds() {
+    game.clouds = [];
+    for (let i = 0; i < CONFIG.CLOUD_COUNT; i++) {
+        // 远层云（慢）
+        game.clouds.push(spawnCloud(CONFIG.CLOUD_SPEED_1));
+        // 近层云（快）
+        game.clouds.push(spawnCloud(CONFIG.CLOUD_SPEED_2));
+    }
+}
+
+/** 生成单个云朵 */
+function spawnCloud(speedMul) {
+    return {
+        x: Math.random() * CONFIG.CANVAS_WIDTH,
+        y: CONFIG.CLOUD_MIN_Y + Math.random() * (CONFIG.CLOUD_MAX_Y - CONFIG.CLOUD_MIN_Y),
+        w: CONFIG.CLOUD_MIN_W + Math.random() * (CONFIG.CLOUD_MAX_W - CONFIG.CLOUD_MIN_W),
+        speedMul: speedMul,
+    };
+}
+
+/** 完全重置（从 GAME_OVER 重新开始） */
+function resetGame() {
+    // 保存最高分
+    if (game.score > game.highScore) {
+        game.highScore = game.score;
+        saveHighScore(game.highScore);
+    }
+    startGame();
+}
+
+// ==================== 碰撞检测模块 ====================
+
+/** 获取恐龙碰撞盒（已内缩，下蹲时高度减半） */
+function getDinoHitbox() {
+    const dino = game.dino;
+    const inset = 5; // 内缩像素，提升手感
+    let x = CONFIG.DINO_X + inset;
+    let y = dino.y + inset;
+    let w = CONFIG.DINO_WIDTH - inset * 2;
+    let h = CONFIG.DINO_HEIGHT - inset * 2;
+
+    // 下蹲状态：碰撞盒高度减半（检查按键+地面状态，而非 dino.state，
+    // 因为 AI 在 updateDino 之后设置 game.keys.crouch，dino.state 尚未刷新）
+    const isCrouching = game.keys.crouch && dino.y >= CONFIG.DINO_GROUND_Y;
+    if (isCrouching || dino.state === 'crouch') {
+        const halfH = h / 2;
+        y = dino.y + CONFIG.DINO_HEIGHT - halfH - inset;
+        h = halfH;
+    }
+
+    return { x, y, w, h };
+}
+
+/** 获取障碍物碰撞盒（略微内缩） */
+function getObstacleHitbox(obj) {
+    const inset = 3;
+    return {
+        x: obj.x + inset,
+        y: obj.y + inset,
+        w: obj.w - inset * 2,
+        h: obj.h - inset * 2,
+    };
+}
+
+/** AABB 矩形碰撞检测 */
+function checkCollision(a, b) {
+    return a.x < b.x + b.w &&
+           a.x + a.w > b.x &&
+           a.y < b.y + b.h &&
+           a.y + a.h > b.y;
+}
+
+// ==================== 自动躲避 AI 模块 ====================
+// 核心理念：每帧对未来做全预测模拟，尝试「站立」「下蹲」「跳跃」「先蹲后跳」
+// 四种策略，选第一个无碰撞的策略执行。
+//
+// 模拟关键设计：
+//   - 蹲姿模拟在头顶威胁消失后自动站起（建模逐帧重新评估的行为）
+//   - 「先蹲后跳」处理鸟+仙人掌组合（蹲到鸟过 → 站起 → 跳）
+//   - 跳跃延迟搜索处理"中间距离"障碍物（现在跳会落在上面）
+//   - 动态模拟窗口覆盖所有活跃障碍物
+
+function isOnGround() {
+    return game.dino.y >= CONFIG.DINO_GROUND_Y;
+}
+
+/** 跳跃总时长（ms） */
+function jumpDuration() {
+    return 2 * Math.abs(CONFIG.JUMP_VELOCITY * game.jumpMul) / CONFIG.GRAVITY;
+}
+
+/**
+ * 在某时刻检查站立碰撞盒是否与任何障碍物碰撞
+ * @param {number} t — 从此刻算起的毫秒数
+ * @param {Array}  snapshots — 障碍物快照
+ * @returns {boolean} true=会撞
+ */
+function checkStandCollisionAt(t, snapshots) {
+    const dinoX = CONFIG.DINO_X, dinoW = CONFIG.DINO_WIDTH;
+    const groundY = CONFIG.DINO_GROUND_Y, dinoH = CONFIG.DINO_HEIGHT, inset = 5;
+    const sX = dinoX + inset, sY = groundY + inset;
+    const sW = dinoW - inset * 2, sH = dinoH - inset * 2;
+
+    for (const s of snapshots) {
+        const ox = s.x0 - game.speed * t;
+        if (ox + s.w < dinoX || ox > dinoX + dinoW) continue;
+        const oBox = { x: ox + 3, y: s.y + 3, w: s.w - 6, h: s.h - 6 };
+        if (checkCollision({ x: sX, y: sY, w: sW, h: sH }, oBox)) return true;
+    }
+    return false;
+}
+
+/**
+ * 在某时刻检查蹲姿碰撞盒是否与任何障碍物碰撞
+ */
+function checkCrouchCollisionAt(t, snapshots) {
+    const dinoX = CONFIG.DINO_X, dinoW = CONFIG.DINO_WIDTH;
+    const groundY = CONFIG.DINO_GROUND_Y, dinoH = CONFIG.DINO_HEIGHT, inset = 5;
+    const halfH = (dinoH - inset * 2) / 2;
+    const cX = dinoX + inset, cY = groundY + dinoH - halfH - inset;
+    const cW = dinoW - inset * 2, cH = halfH;
+
+    for (const s of snapshots) {
+        const ox = s.x0 - game.speed * t;
+        if (ox + s.w < dinoX || ox > dinoX + dinoW) continue;
+        const oBox = { x: ox + 3, y: s.y + 3, w: s.w - 6, h: s.h - 6 };
+        if (checkCollision({ x: cX, y: cY, w: cW, h: cH }, oBox)) return true;
+    }
+    return false;
+}
+
+/**
+ * 前瞻检查：未来 lookMs 内是否有「站姿会撞但蹲姿不撞」的威胁？
+ * 有的话说明现在必须保持蹲姿，不能贸然站起。
+ */
+function hasFutureCrouchThreat(fromT, lookMs, snapshots) {
+    const step = 16;
+    for (let t = fromT; t <= fromT + lookMs; t += step) {
+        if (checkStandCollisionAt(t, snapshots) && !checkCrouchCollisionAt(t, snapshots)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * 全预测模拟：从当前状态开始，模拟未来 simMs 毫秒
+ * @param {string}   action     — 'stand' | 'crouch' | 'jump'
+ * @param {number}   delay      — 延迟多少 ms 后执行动作
+ * @param {number}   simMs      — 总模拟时长（用于障碍物过滤 + 碰撞检查上限）
+ * @param {boolean}  stayCrouch — 跳跃落地后是否蹲姿
+ * @param {boolean}  autoStand  — 蹲姿时头顶威胁消失后是否自动站起
+ * @param {number}   checkLimit — 碰撞检查上限 ms（跳跃后只检查到此为止，后续威胁留给未来帧）
+ * @returns {boolean} true=无碰撞
+ */
+function simulateAction(action, delay, simMs, stayCrouch, autoStand, checkLimit) {
+    const step = 16;
+    const vy0 = CONFIG.JUMP_VELOCITY * game.jumpMul;
+    const grav = CONFIG.GRAVITY;
+    const groundY = CONFIG.DINO_GROUND_Y;
+    const dinoH = CONFIG.DINO_HEIGHT, dinoW = CONFIG.DINO_WIDTH, dinoX = CONFIG.DINO_X;
+    const inset = 5;
+    const crouchHalfH = (dinoH - inset * 2) / 2;
+    const crouchTop = groundY + dinoH - crouchHalfH - inset;
+    const standY = groundY + inset;
+    const standH = dinoH - inset * 2;
+
+    let y = groundY, vy = 0, isCrouching = false, hasJumped = false, hasStoodUp = false;
+
+    // 障碍物快照
+    const snapshots = [];
+    for (const obj of game.obstacles) {
+        const tReach = (obj.x - (dinoX + dinoW)) / game.speed;
+        const tClear = (obj.x + obj.w - dinoX) / game.speed;
+        if (tClear < -50 || tReach > simMs + 200) continue;
+        snapshots.push({ x0: obj.x, y: obj.y, w: obj.w, h: obj.h });
+    }
+    if (snapshots.length === 0) return true;
+
+    // 跳跃后只检查到跳跃结束 + 缓冲（后续威胁由未来帧处理）
+    if (!checkLimit && action === 'jump') {
+        checkLimit = delay + jumpDuration() + 200;
+    }
+    const effectiveLimit = checkLimit ? Math.min(simMs, checkLimit) : simMs;
+
+    for (let t = 0; t <= effectiveLimit; t += step) {
+        // --- 延迟 / 动作切换 ---
+        const inDelay = t < delay;
+        if (inDelay) {
+            isCrouching = false;
+        } else if (!hasJumped) {
+            if (action === 'jump') {
+                vy = vy0;
+                hasJumped = true;
+                isCrouching = false;
+            } else if (action === 'crouch') {
+                isCrouching = true;
+            } else {
+                isCrouching = false;
+            }
+        }
+
+        // --- 蹲姿自动站起：头顶威胁过去了且未来没有需要蹲的威胁，站起更安全 ---
+        if (autoStand && isCrouching && y >= groundY && !hasStoodUp) {
+            if (!checkStandCollisionAt(t, snapshots) &&
+                !hasFutureCrouchThreat(t, simMs - t, snapshots)) {
+                isCrouching = false;
+                hasStoodUp = true;
+            }
+        }
+
+        // --- 物理更新 ---
+        if (vy !== 0 || y < groundY) {
+            vy += grav * step;
+            y += vy * step;
+            if (y >= groundY) {
+                y = groundY; vy = 0;
+                if (stayCrouch && action === 'jump') isCrouching = true;
+                else if (action === 'crouch' && autoStand) {
+                    // 落地后如果站立安全且未来无蹲姿威胁就站起
+                    if (!checkStandCollisionAt(t, snapshots) &&
+                        !hasFutureCrouchThreat(t, simMs - t, snapshots)) {
+                        isCrouching = false;
+                        hasStoodUp = true;
+                    } else {
+                        isCrouching = true;
+                    }
+                } else {
+                    isCrouching = (action === 'crouch');
+                }
+            }
+        }
+
+        // --- 构建碰撞盒 ---
+        let dBox;
+        if (isCrouching && y >= groundY) {
+            dBox = { x: dinoX + inset, y: crouchTop, w: dinoW - inset * 2, h: crouchHalfH };
+        } else {
+            dBox = { x: dinoX + inset, y: y + inset, w: dinoW - inset * 2, h: dinoH - inset * 2 };
+        }
+
+        // --- 碰撞检测 ---
+        for (const s of snapshots) {
+            const ox = s.x0 - game.speed * t;
+            if (ox + s.w < dinoX || ox > dinoX + dinoW) continue;
+            const oBox = { x: ox + 3, y: s.y + 3, w: s.w - 6, h: s.h - 6 };
+            if (checkCollision(dBox, oBox)) return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * 「先蹲后跳」复合策略：蹲到所有高空威胁通过 → 站起 → 跳到所有地面威胁通过
+ * 专门处理「鸟在前、仙人掌在后」的组合。
+ *
+ * 三段式模拟：
+ *   1. CROUCH — 蹲到所有 overhead 威胁通过（站立不再碰撞）
+ *   2. SEARCH — 在站立安全的前提下，寻找合适的起跳时机
+ *   3. JUMP  — 执行跳跃 + 落地
+ */
+function simulateCrouchThenJump(simMs) {
+    const step = 16;
+    const vy0 = CONFIG.JUMP_VELOCITY * game.jumpMul;
+    const grav = CONFIG.GRAVITY;
+    const groundY = CONFIG.DINO_GROUND_Y;
+    const dinoH = CONFIG.DINO_HEIGHT, dinoW = CONFIG.DINO_WIDTH, dinoX = CONFIG.DINO_X;
+    const inset = 5;
+    const crouchHalfH = (dinoH - inset * 2) / 2;
+    const crouchTop = groundY + dinoH - crouchHalfH - inset;
+    const jumpLen = jumpDuration();
+
+    // 障碍物快照
+    const snapshots = [];
+    for (const obj of game.obstacles) {
+        const tReach = (obj.x - (dinoX + dinoW)) / game.speed;
+        const tClear = (obj.x + obj.w - dinoX) / game.speed;
+        if (tClear < -50 || tReach > simMs + 200) continue;
+        snapshots.push({ x0: obj.x, y: obj.y, w: obj.w, h: obj.h });
+    }
+    if (snapshots.length === 0) return true;
+
+    // ---- Phase 1: 找到 crouch→jump 切换点 ----
+    // 蹲到所有「站姿会撞但蹲姿不撞」的威胁通过为止
+    let switchT = 0;
+    for (let t = 0; t <= simMs; t += step) {
+        if (!checkStandCollisionAt(t, snapshots) &&
+            !hasFutureCrouchThreat(t, simMs - t, snapshots)) {
+            switchT = t;
+            break;
+        }
+    }
+    // 如果全程都找不到站立安全的点 → 不能切换，此策略不适用
+    if (switchT === 0 && (checkStandCollisionAt(0, snapshots) ||
+                          hasFutureCrouchThreat(0, simMs, snapshots))) {
+        return false;
+    }
+
+    // ---- Phase 2: 从 switchT 开始，找安全起跳时机 ----
+    let bestJumpT = -1;
+    const maxDelay = simMs - switchT - jumpLen;
+    for (let delay = 0; delay <= maxDelay; delay += 32) {
+        const jumpT = switchT + delay;
+
+        // 验证：从 switchT 到 jumpT 之间站立安全且无蹲姿威胁
+        let preJumpSafe = true;
+        for (let t = switchT; t <= jumpT; t += step) {
+            if (checkStandCollisionAt(t, snapshots) ||
+                hasFutureCrouchThreat(t, simMs - t, snapshots)) {
+                preJumpSafe = false;
+                break;
+            }
+        }
+        if (!preJumpSafe) break;
+
+        // 验证：在 jumpT 起跳，跳跃全程安全
+        let jumpSafe = true;
+        const jumpEnd = jumpT + jumpLen;
+        for (let t = jumpT; t <= Math.max(jumpEnd, simMs); t += step) {
+            const sinceJump = t - jumpT;
+            let dinoY;
+            if (sinceJump <= 0) {
+                dinoY = groundY;
+            } else if (sinceJump < jumpLen) {
+                dinoY = groundY + vy0 * sinceJump + 0.5 * grav * sinceJump * sinceJump;
+                if (dinoY > groundY) dinoY = groundY;
+            } else {
+                dinoY = groundY;
+            }
+
+            const dBox = {
+                x: dinoX + inset, y: dinoY + inset,
+                w: dinoW - inset * 2, h: dinoH - inset * 2,
+            };
+
+            for (const s of snapshots) {
+                const ox = s.x0 - game.speed * t;
+                if (ox + s.w < dinoX || ox > dinoX + dinoW) continue;
+                const oBox = { x: ox + 3, y: s.y + 3, w: s.w - 6, h: s.h - 6 };
+                if (checkCollision(dBox, oBox)) { jumpSafe = false; break; }
+            }
+            if (!jumpSafe) break;
+        }
+
+        if (jumpSafe) { bestJumpT = jumpT; break; }
+    }
+
+    if (bestJumpT < 0) return false;
+
+    // ---- Phase 3: 完整模拟验证（使用解析公式，与 Phase 2 一致） ----
+    for (let t = 0; t <= simMs; t += step) {
+        let dinoY, isCrouching;
+
+        if (t < switchT) {
+            dinoY = groundY;
+            isCrouching = true;
+        } else if (t < bestJumpT) {
+            dinoY = groundY;
+            isCrouching = false;
+        } else {
+            const sinceJump = t - bestJumpT;
+            isCrouching = false;
+            if (sinceJump <= 0) {
+                dinoY = groundY;
+            } else if (sinceJump < jumpLen) {
+                dinoY = groundY + vy0 * sinceJump + 0.5 * grav * sinceJump * sinceJump;
+                if (dinoY > groundY) dinoY = groundY;
+            } else {
+                dinoY = groundY;
+            }
+        }
+
+        let dBox;
+        if (isCrouching && dinoY >= groundY) {
+            dBox = { x: dinoX + inset, y: crouchTop, w: dinoW - inset * 2, h: crouchHalfH };
+        } else {
+            dBox = { x: dinoX + inset, y: dinoY + inset, w: dinoW - inset * 2, h: dinoH - inset * 2 };
+        }
+
+        for (const s of snapshots) {
+            const ox = s.x0 - game.speed * t;
+            if (ox + s.w < dinoX || ox > dinoX + dinoW) continue;
+            const oBox = { x: ox + 3, y: s.y + 3, w: s.w - 6, h: s.h - 6 };
+            if (checkCollision(dBox, oBox)) return false;
+        }
+    }
+    return true;
+
+    return true;
+}
+
+/**
+ * 智能寻找安全起跳时机
+ * @returns {number} 最佳延迟 ms，-1 表示没找到
+ */
+function findSafeJumpDelay(simMs, stayCrouch) {
+    const maxDelay = Math.min(400, simMs - 200);
+    for (let delay = 0; delay <= maxDelay; delay += 48) {
+        if (simulateAction('jump', delay, simMs, stayCrouch, false)) {
+            return delay;
+        }
+    }
+    return -1;
+}
+
+/**
+ * 计算需要的模拟时长：覆盖跳跃全程 + 所有障碍物通过恐龙的时间
+ */
+function calcSimMs() {
+    let maxTClear = 0;
+    for (const obj of game.obstacles) {
+        const tClear = (obj.x + obj.w - CONFIG.DINO_X) / game.speed;
+        if (tClear > maxTClear) maxTClear = tClear;
+    }
+    return Math.max(jumpDuration() + 300, maxTClear + 100, 800);
+}
+
+/** 主决策 */
+function updateAutoDodge() {
+    if (!isOnGround()) return;
+
+    if (game.obstacles.length === 0) {
+        game.keys.crouch = false;
+        if (game.dino.state === 'crouch') game.dino.state = 'run';
+        return;
+    }
+
+    const simMs = calcSimMs();
+
+    // P1：站立不动安全吗？（例如 HIGH 鸟太高从头顶飞过）
+    if (simulateAction('stand', 0, simMs, false, false)) {
+        game.keys.crouch = false;
+        if (game.dino.state === 'crouch') game.dino.state = 'run';
+        return;
+    }
+
+    // P2：下蹲安全吗？（自动站起模式：头顶威胁过去后站起）
+    if (simulateAction('crouch', 0, simMs, false, true)) {
+        game.keys.crouch = true;
+        game.dino.state = 'crouch';
+        return;
+    }
+
+    // P3：立即起跳安全吗？
+    if (simulateAction('jump', 0, simMs, false, false)) {
+        game.keys.crouch = false;
+        game.dino.vy = CONFIG.JUMP_VELOCITY * game.jumpMul;
+        game.dino.state = 'jump';
+        return;
+    }
+
+    // P4：「先蹲后跳」复合策略（鸟+仙人掌组合）
+    if (simulateCrouchThenJump(simMs)) {
+        // 蹲到威胁过去再跳——先蹲下
+        game.keys.crouch = true;
+        game.dino.state = 'crouch';
+        return;
+    }
+
+    // P5：等一等再跳（障碍物在"中间距离"）
+    const jumpDelay = findSafeJumpDelay(simMs, false);
+    if (jumpDelay >= 0) {
+        game.keys.crouch = false;
+        if (game.dino.state === 'crouch') game.dino.state = 'run';
+        return;
+    }
+
+    // P6：跳后落地蹲
+    if (simulateAction('jump', 0, simMs, true, false)) {
+        game.keys.crouch = false;
+        game.dino.vy = CONFIG.JUMP_VELOCITY * game.jumpMul;
+        game.dino.state = 'jump';
+        return;
+    }
+
+    // P7：延迟跳 + 落地蹲
+    const jumpDelay2 = findSafeJumpDelay(simMs, true);
+    if (jumpDelay2 >= 0) {
+        game.keys.crouch = false;
+        if (game.dino.state === 'crouch') game.dino.state = 'run';
+        return;
+    }
+
+    // 兜底：什么都不做
+    game.keys.crouch = false;
+    if (game.dino.state === 'crouch') game.dino.state = 'run';
+}
+
+/** 对所有活跃障碍物执行碰撞检测，命中则触发游戏结束 */
+function checkAllCollisions() {
+    // 已有碰撞或已结束，不再重复检测
+    if (game.state === STATE.GAME_OVER) return false;
+
+    const dinoBox = getDinoHitbox();
+
+    for (const obj of game.obstacles) {
+        const objBox = getObstacleHitbox(obj);
+        if (checkCollision(dinoBox, objBox)) {
+            // 触发闪烁（50ms，约 3 帧可见）
+            game.flashTimer = 50;
+            gameOver();
+            return true;
+        }
+    }
+    return false;
+}
+
+/** 游戏结束 */
+function gameOver() {
+    game.state = STATE.GAME_OVER;
+    if (game.score > game.highScore) {
+        game.highScore = game.score;
+        saveHighScore(game.highScore);
+    }
+    game.dino.state = 'dead';
+}
+
+// ==================== 恐龙精灵绘制数据 ====================
+// 每个精灵由多个 {x, y, w, h} 矩形组成
+// 坐标相对于恐龙左上角 (0, 0)，恐龙区域 44×47
+
+const DINO_SPRITES = {
+    // 站立帧
+    stand: [
+        // 身体主体
+        { x: 8,  y: 4,  w: 20, h: 18 },
+        // 头部
+        { x: 24, y: 0,  w: 16, h: 14 },
+        { x: 28, y: 0,  w: 4,  h: 4  },  // 眼睛位置（挖空）
+        // 嘴巴/上颚
+        { x: 36, y: 8,  w: 6,  h: 4  },
+        // 尾巴
+        { x: 0,  y: 8,  w: 10, h: 8  },
+        { x: 0,  y: 4,  w: 6,  h: 6  },
+        // 前腿
+        { x: 12, y: 22, w: 6,  h: 16 },
+        // 后腿
+        { x: 24, y: 22, w: 6,  h: 14 },
+        // 脚
+        { x: 10, y: 38, w: 10, h: 4 },
+        { x: 22, y: 36, w: 10, h: 4 },
+        // 小手臂
+        { x: 16, y: 16, w: 4,  h: 6  },
+    ],
+    // 奔跑帧 1
+    run1: [
+        // 身体
+        { x: 8,  y: 4,  w: 20, h: 18 },
+        // 头部
+        { x: 24, y: 0,  w: 16, h: 14 },
+        { x: 28, y: 0,  w: 4,  h: 4  },
+        // 嘴巴
+        { x: 36, y: 8,  w: 6,  h: 4  },
+        // 尾巴
+        { x: 0,  y: 8,  w: 10, h: 8  },
+        { x: 0,  y: 4,  w: 6,  h: 6  },
+        // 前腿（迈步分开）
+        { x: 8,  y: 22, w: 6,  h: 14 },
+        // 后腿（迈步分开）
+        { x: 26, y: 22, w: 6,  h: 16 },
+        // 脚
+        { x: 6,  y: 36, w: 10, h: 4 },
+        { x: 24, y: 38, w: 10, h: 4 },
+        // 小手臂
+        { x: 16, y: 16, w: 4,  h: 6  },
+    ],
+    // 奔跑帧 2
+    run2: [
+        // 身体
+        { x: 8,  y: 4,  w: 20, h: 18 },
+        // 头部
+        { x: 24, y: 0,  w: 16, h: 14 },
+        { x: 28, y: 0,  w: 4,  h: 4  },
+        // 嘴巴
+        { x: 36, y: 8,  w: 6,  h: 4  },
+        // 尾巴
+        { x: 0,  y: 8,  w: 10, h: 8  },
+        { x: 0,  y: 4,  w: 6,  h: 6  },
+        // 前腿（交替）
+        { x: 14, y: 22, w: 6,  h: 16 },
+        // 后腿（交替）
+        { x: 24, y: 22, w: 6,  h: 14 },
+        // 脚
+        { x: 12, y: 38, w: 10, h: 4 },
+        { x: 22, y: 36, w: 10, h: 4 },
+        // 小手臂
+        { x: 16, y: 16, w: 4,  h: 6  },
+    ],
+    // 跳跃帧（腿收起）
+    jump: [
+        // 身体（略扁）
+        { x: 8,  y: 2,  w: 20, h: 20 },
+        // 头部
+        { x: 24, y: 0,  w: 16, h: 14 },
+        { x: 28, y: 0,  w: 4,  h: 4  },
+        // 嘴巴
+        { x: 36, y: 8,  w: 6,  h: 4  },
+        // 尾巴
+        { x: 0,  y: 8,  w: 10, h: 8  },
+        { x: 0,  y: 4,  w: 6,  h: 6  },
+        // 腿（收起状态）
+        { x: 12, y: 22, w: 6,  h: 8  },
+        { x: 24, y: 22, w: 6,  h: 8  },
+        // 小脚
+        { x: 10, y: 30, w: 10, h: 4 },
+        { x: 22, y: 30, w: 10, h: 4 },
+        // 小手臂
+        { x: 16, y: 14, w: 4,  h: 6  },
+    ],
+    // 下蹲帧
+    crouch: [
+        // 身体（压扁加宽）
+        { x: 4,  y: 16, w: 28, h: 12 },
+        // 头部（放低）
+        { x: 28, y: 10, w: 14, h: 12 },
+        { x: 30, y: 10, w: 4,  h: 4  },
+        // 嘴巴
+        { x: 38, y: 16, w: 6,  h: 4  },
+        // 尾巴（放低）
+        { x: 0,  y: 20, w: 8,  h: 6  },
+        { x: 0,  y: 14, w: 6,  h: 8  },
+        // 腿（向前伸）
+        { x: 8,  y: 28, w: 8,  h: 8  },
+        { x: 22, y: 28, w: 8,  h: 8  },
+        // 脚
+        { x: 4,  y: 36, w: 14, h: 4 },
+        { x: 20, y: 36, w: 14, h: 4 },
+    ],
+    // 死亡帧（碰撞后显示）
+    dead: [
+        // 同上站立，眼睛变叉
+        { x: 8,  y: 4,  w: 20, h: 18 },
+        { x: 24, y: 0,  w: 16, h: 14 },
+        { x: 28, y: 2,  w: 8,  h: 8  },  // 眼睛区域变实心
+        { x: 36, y: 8,  w: 6,  h: 4  },
+        { x: 0,  y: 8,  w: 10, h: 8  },
+        { x: 0,  y: 4,  w: 6,  h: 6  },
+        { x: 12, y: 22, w: 6,  h: 16 },
+        { x: 24, y: 22, w: 6,  h: 14 },
+        { x: 10, y: 38, w: 10, h: 4 },
+        { x: 22, y: 36, w: 10, h: 4 },
+        { x: 16, y: 16, w: 4,  h: 6  },
+    ],
+};
+
+// ==================== 障碍物精灵数据 ====================
+// 格式：{ w, h, rects: [{x,y,w,h},...] }，坐标相对于精灵左上角
+// 仙人掌各有不同高度，底部对齐 CONFIG.CACTUS_GROUND_Y
+
+const CACTUS_SPRITES = {
+    // 小单株 ~17×35
+    small: {
+        w: 17, h: 35,
+        rects: [
+            { x: 6,  y: 0,  w: 5,  h: 35 },   // 主干
+            { x: 0,  y: 4,  w: 7,  h: 5  },   // 左枝
+            { x: 7,  y: 10, w: 10, h: 4  },   // 右枝上
+            { x: 9,  y: 20, w: 8,  h: 4  },   // 右枝下
+        ],
+    },
+    // 大单株 ~25×50
+    large: {
+        w: 25, h: 50,
+        rects: [
+            { x: 10, y: 0,  w: 5,  h: 50 },   // 主干
+            { x: 0,  y: 5,  w: 12, h: 5  },   // 左大枝
+            { x: 0,  y: 15, w: 7,  h: 5  },   // 左小枝
+            { x: 13, y: 10, w: 12, h: 5  },   // 右枝上
+            { x: 14, y: 25, w: 11, h: 5  },   // 右枝中
+            { x: 15, y: 38, w: 6,  h: 4  },   // 右枝下
+        ],
+    },
+    // 双株组合 ~50×50
+    double: {
+        w: 50, h: 50,
+        rects: [
+            // 左株
+            { x: 2,  y: 10, w: 5,  h: 40 },
+            { x: 0,  y: 15, w: 7,  h: 5  },
+            { x: 3,  y: 25, w: 8,  h: 4  },
+            // 右株（更高）
+            { x: 25, y: 0,  w: 5,  h: 50 },
+            { x: 20, y: 8,  w: 12, h: 4  },
+            { x: 21, y: 20, w: 8,  h: 4  },
+            { x: 28, y: 30, w: 8,  h: 5  },
+            { x: 30, y: 42, w: 6,  h: 4  },
+        ],
+    },
+};
+
+// 飞鸟精灵：2 帧动画，不同高度
+const BIRD_SPRITE = {
+    w: 40, h: 28,
+    // 展翅帧
+    up: [
+        { x: 0,  y: 10, w: 40, h: 6  },   // 身体
+        { x: 4,  y: 0,  w: 8,  h: 12 },   // 左翅上
+        { x: 28, y: 0,  w: 8,  h: 12 },   // 右翅上
+        { x: 16, y: 6,  w: 4,  h: 4  },   // 头
+        { x: 22, y: 4,  w: 3,  h: 3  },   // 眼睛
+        { x: 10, y: 14, w: 4,  h: 10 },   // 尾
+    ],
+    // 收翅帧
+    down: [
+        { x: 0,  y: 12, w: 40, h: 5  },   // 身体
+        { x: 6,  y: 6,  w: 6,  h: 8  },   // 左翅收
+        { x: 28, y: 6,  w: 6,  h: 8  },   // 右翅收
+        { x: 16, y: 8,  w: 4,  h: 4  },   // 头
+        { x: 22, y: 6,  w: 3,  h: 3  },   // 眼睛
+        { x: 10, y: 16, w: 3,  h: 8  },   // 尾
+    ],
+};
+
+// 障碍物类型枚举
+const OBSTACLE_TYPE = {
+    CACTUS_SMALL:  'cactus_small',
+    CACTUS_LARGE:  'cactus_large',
+    CACTUS_DOUBLE: 'cactus_double',
+    BIRD_HIGH:     'bird_high',
+    BIRD_MID:      'bird_mid',
+    BIRD_LOW:      'bird_low',
+};
+
+// ==================== 渲染模块 ====================
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+/** 获取当前主题色 */
+function colors() {
+    if (game.isNight) {
+        return {
+            bg:      '#1A1A2E',
+            ground:  '#CCCCCC',
+            sprite:  '#CCCCCC',
+            text:    '#CCCCCC',
+            cloud:   '#2A2A3E',
+        };
+    }
+    return {
+        bg:      '#FFFFFF',
+        ground:  '#535353',
+        sprite:  '#535353',
+        text:    '#535353',
+        cloud:   '#E8E8E8',
+    };
+}
+
+/** 绘制恐龙精灵 */
+function drawDino() {
+    const c = colors();
+    const dino = game.dino;
+
+    // 确定使用哪个精灵帧
+    let spriteKey = 'stand';
+    switch (dino.state) {
+        case 'stand':  spriteKey = 'stand';  break;
+        case 'run':    spriteKey = dino.runFrame === 0 ? 'run1' : 'run2'; break;
+        case 'jump':   spriteKey = 'jump';   break;
+        case 'crouch': spriteKey = 'crouch'; break;
+        case 'dead':   spriteKey = 'dead';   break;
+    }
+
+    const sprite = DINO_SPRITES[spriteKey];
+    const baseX = CONFIG.DINO_X;
+    const baseY = dino.y;
+
+    // 绘制所有矩形块
+    ctx.fillStyle = c.sprite;
+    for (const rect of sprite) {
+        ctx.fillRect(baseX + rect.x, baseY + rect.y, rect.w, rect.h);
+    }
+
+    // 绘制眼睛（白色小方块，仅在非死亡状态）
+    if (dino.state !== 'dead') {
+        ctx.fillStyle = c.bg;
+        ctx.fillRect(baseX + 30, baseY + 3, 4, 4);
+    }
+}
+
+/** 绘制地面（无限滚动） */
+function drawGround() {
+    const c = colors();
+    const y = CONFIG.GROUND_Y;
+    const offset = game.groundOffset;
+    const period = CONFIG.GROUND_PERIOD;
+
+    // 地面横线
+    ctx.strokeStyle = c.ground;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(CONFIG.CANVAS_WIDTH, y);
+    ctx.stroke();
+
+    // 地面颗粒（随 offset 滚动，绘制完整覆盖 + 前后各一个周期防漏缝）
+    ctx.fillStyle = c.ground;
+    const seed = 42;
+    // 从画布左侧向前推 offset，再多画一个周期保证无缝
+    const startX = -(offset % period) - period;
+    for (let x = startX; x < CONFIG.CANVAS_WIDTH + period; x += 6) {
+        // 伪随机：基于逻辑位置（滚动后的实际坐标）
+        const logicalX = x + offset;
+        const r = ((Math.floor(logicalX) * 7 + seed * 13) % 100) / 100;
+        if (r > 0.6) {
+            const h = 2 + Math.floor(r * 4);
+            const ry = (Math.floor(logicalX) * 31 + seed * 17) % 5;
+            ctx.fillRect(x, y + 4 + ry, 3, h);
+        }
+    }
+}
+
+/** 绘制云朵（双层视差） */
+function drawClouds() {
+    const c = colors();
+    ctx.fillStyle = c.cloud;
+
+    for (const cloud of game.clouds) {
+        const cx = cloud.x;
+        const cy = cloud.y;
+        const w = cloud.w;
+        const h = w * 0.4; // 云朵高度约为宽度的 40%
+
+        // 用多个圆角矩形组成云朵
+        // 主体
+        ctx.fillRect(cx, cy, w, h);
+        // 上方凸起（左）
+        ctx.fillRect(cx + w * 0.1, cy - h * 0.5, w * 0.35, h * 0.6);
+        // 上方凸起（中）
+        ctx.fillRect(cx + w * 0.3, cy - h * 0.8, w * 0.4, h * 0.8);
+        // 上方凸起（右）
+        ctx.fillRect(cx + w * 0.55, cy - h * 0.5, w * 0.3, h * 0.5);
+    }
+}
+
+/** 绘制文字 */
+function drawText(text, x, y, size, align = 'left', color = null) {
+    const c = colors();
+    ctx.fillStyle = color || c.text;
+    ctx.font = `bold ${size}px 'Courier New', monospace`;
+    ctx.textAlign = align;
+    ctx.fillText(text, x, y);
+}
+
+/** 主渲染函数 */
+function render() {
+    const c = colors();
+
+    // 清屏
+    ctx.fillStyle = c.bg;
+    ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+
+    // 绘制云朵（在地面之前，营造天空感）
+    drawClouds();
+
+    // 绘制地面
+    drawGround();
+
+    // 绘制障碍物
+    drawObstacles();
+
+    // 绘制恐龙（在障碍物之上，保证视觉清晰）
+    drawDino();
+
+    // 根据状态绘制 UI
+    switch (game.state) {
+        case STATE.IDLE:
+            drawText('按空格键开始', CONFIG.CANVAS_WIDTH / 2, 120, 20, 'center');
+            break;
+
+        case STATE.PAUSED:
+            drawText('已暂停', CONFIG.CANVAS_WIDTH / 2, 120, 22, 'center');
+            break;
+
+        case STATE.GAME_OVER:
+            drawText('GAME OVER', CONFIG.CANVAS_WIDTH / 2, 100, 24, 'center');
+            drawText('按空格键重新开始', CONFIG.CANVAS_WIDTH / 2, 130, 16, 'center');
+            break;
+    }
+
+    // 分数显示（右上角）
+    if (game.state === STATE.PLAYING || game.state === STATE.PAUSED ||
+        game.state === STATE.GAME_OVER) {
+        const hiStr = String(game.highScore).padStart(5, '0');
+        const scStr = String(game.score).padStart(5, '0');
+        const scoreText = `HI ${hiStr}  ${scStr}`;
+        drawText(scoreText, CONFIG.CANVAS_WIDTH - 10, 22, 16, 'right');
+    }
+
+    // 碰撞闪烁：白色半透明叠加（持续约 3 帧）
+    if (game.flashTimer > 0) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+        ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+    }
+}
+
+// ==================== 游戏逻辑更新 ====================
+
+/** 更新游戏逻辑（仅在 PLAYING 状态调用） */
+function update(dt) {
+    // 分数累加
+    game.scoreAcc += dt;
+    while (game.scoreAcc >= CONFIG.SCORE_INTERVAL) {
+        game.scoreAcc -= CONFIG.SCORE_INTERVAL;
+        game.score++;
+    }
+
+    // 速度渐快：从 BASE_SPEED 平滑增长到 MAX_SPEED（3×），乘以用户倍率
+    const progress = Math.min(game.score / CONFIG.SPEED_RAMP, 1.0);  // 0→1，score=1500 时拉满
+    game.speed = CONFIG.BASE_SPEED + (CONFIG.MAX_SPEED - CONFIG.BASE_SPEED) * progress;
+    game.speed *= game.speedMul;
+    // 用户滑条倍率可突破上限，但最高不超过 3× MAX_SPEED
+    if (game.speed > CONFIG.MAX_SPEED * 3) {
+        game.speed = CONFIG.MAX_SPEED * 3;
+    }
+
+    // 日夜循环
+    game.isNight = Math.floor(game.score / CONFIG.DAY_NIGHT_PTS) % 2 === 1;
+
+    // 恐龙物理
+    updateDino(dt);
+
+    // 场景滚动
+    updateScene(dt);
+
+    // 障碍物
+    updateObstacles(dt);
+
+    // 自动躲避作弊（必须在碰撞检测之前，否则来不及反应）
+    if (game.cheatAuto) {
+        updateAutoDodge();
+    }
+
+    // 碰撞检测
+    checkAllCollisions();
+}
+
+/** 更新恐龙状态 */
+function updateDino(dt) {
+    const dino = game.dino;
+
+    // 应用重力（空中 或 刚起跳瞬间 y 等于地面但 vy < 0 时也需要进入）
+    if (dino.y < CONFIG.DINO_GROUND_Y || dino.vy < 0) {
+        dino.vy += CONFIG.GRAVITY * dt;
+        dino.y += dino.vy * dt;
+
+        // 着地检测
+        if (dino.y >= CONFIG.DINO_GROUND_Y) {
+            dino.y = CONFIG.DINO_GROUND_Y;
+            dino.vy = 0;
+            // 着地后恢复奔跑状态
+            if (game.keys.crouch) {
+                dino.state = 'crouch';
+            } else {
+                dino.state = 'run';
+            }
+        }
+    }
+
+    // 地面状态处理
+    if (dino.y >= CONFIG.DINO_GROUND_Y) {
+        // 下蹲切换
+        if (game.keys.crouch) {
+            dino.state = 'crouch';
+        } else if (dino.state !== 'jump') {
+            dino.state = 'run';
+        }
+    }
+
+    // 奔跑动画计时器
+    if (dino.state === 'run') {
+        dino.runTimer += dt;
+        if (dino.runTimer >= CONFIG.RUN_FRAME_MS) {
+            dino.runTimer -= CONFIG.RUN_FRAME_MS;
+            dino.runFrame = dino.runFrame === 0 ? 1 : 0;
+        }
+    }
+}
+
+/** 更新场景（地面滚动 + 云朵移动） */
+function updateScene(dt) {
+    const speed = game.speed;
+
+    // 地面滚动
+    game.groundOffset += speed * dt;
+    if (game.groundOffset >= CONFIG.GROUND_PERIOD) {
+        game.groundOffset -= CONFIG.GROUND_PERIOD;
+    }
+
+    // 云朵移动
+    for (let i = 0; i < game.clouds.length; i++) {
+        const cloud = game.clouds[i];
+        cloud.x -= speed * cloud.speedMul * dt;
+
+        // 完全移出左边界后，从右侧重新生成
+        if (cloud.x + cloud.w < -10) {
+            game.clouds[i] = spawnCloud(cloud.speedMul);
+            game.clouds[i].x = CONFIG.CANVAS_WIDTH + Math.random() * 200;
+        }
+    }
+}
+
+// ==================== 障碍物系统 ====================
+
+/** 根据当前速度计算随机生成间隔（毫秒）— 后期更密集 */
+function getSpawnInterval() {
+    // progress：速度的推进比例，0=初始 1=满速
+    const progress = Math.min(game.speed / CONFIG.MAX_SPEED, 1.0);
+    const min = CONFIG.SPAWN_MIN_MS + (CONFIG.SPAWN_MIN_FLOOR - CONFIG.SPAWN_MIN_MS) * progress;
+    const max = CONFIG.SPAWN_MAX_MS + (CONFIG.SPAWN_MAX_FLOOR - CONFIG.SPAWN_MAX_MS) * progress;
+    return min + Math.random() * (max - min);
+}
+
+/** 根据当前速度计算动态最小间距 — 后期障碍物可以更密 */
+function getMinGap() {
+    const progress = Math.min(game.speed / CONFIG.MAX_SPEED, 1.0);
+    return CONFIG.MIN_GAP + (CONFIG.MIN_GAP_MIN - CONFIG.MIN_GAP) * progress;
+}
+
+/** 随机选择障碍物类型 — 后期高难度类型权重加大 */
+function randomObstacleType() {
+    const progress = Math.min(game.speed / CONFIG.MAX_SPEED, 1.0);
+    const r = Math.random();
+    // 小仙人掌权重随进度降低：25% → 10%
+    if (r < 0.25 - 0.15 * progress) return OBSTACLE_TYPE.CACTUS_SMALL;
+    // 大仙人掌：25% → 20%
+    if (r < 0.50 - 0.05 * progress) return OBSTACLE_TYPE.CACTUS_LARGE;
+    // 双株仙人掌权重随进度增加：15% → 25%
+    if (r < 0.65 + 0.10 * progress) return OBSTACLE_TYPE.CACTUS_DOUBLE;
+    // 高空鸟（需蹲）：13% → 10%
+    if (r < 0.78 - 0.03 * progress) return OBSTACLE_TYPE.BIRD_HIGH;
+    // 中空鸟：12% → 15%
+    if (r < 0.90 + 0.05 * progress) return OBSTACLE_TYPE.BIRD_MID;
+    return OBSTACLE_TYPE.BIRD_LOW;
+}
+
+/** 创建障碍物对象 */
+function createObstacle(type) {
+    const obj = {
+        type: type,
+        x: CONFIG.CANVAS_WIDTH,
+        y: 0,
+        w: 0,
+        h: 0,
+        birdFrame: 0,       // 飞鸟动画帧 (0=展翅, 1=收翅)
+        birdTimer: 0,       // 飞鸟帧计时器
+    };
+
+    // 根据类型设置尺寸和 Y 坐标
+    if (type === OBSTACLE_TYPE.CACTUS_SMALL) {
+        obj.w = CACTUS_SPRITES.small.w;
+        obj.h = CACTUS_SPRITES.small.h;
+        obj.y = CONFIG.CACTUS_GROUND_Y - obj.h;
+    } else if (type === OBSTACLE_TYPE.CACTUS_LARGE) {
+        obj.w = CACTUS_SPRITES.large.w;
+        obj.h = CACTUS_SPRITES.large.h;
+        obj.y = CONFIG.CACTUS_GROUND_Y - obj.h;
+    } else if (type === OBSTACLE_TYPE.CACTUS_DOUBLE) {
+        obj.w = CACTUS_SPRITES.double.w;
+        obj.h = CACTUS_SPRITES.double.h;
+        obj.y = CONFIG.CACTUS_GROUND_Y - obj.h;
+    } else if (type === OBSTACLE_TYPE.BIRD_HIGH) {
+        obj.w = BIRD_SPRITE.w;
+        obj.h = BIRD_SPRITE.h;
+        obj.y = CONFIG.BIRD_HIGH_Y;
+    } else if (type === OBSTACLE_TYPE.BIRD_MID) {
+        obj.w = BIRD_SPRITE.w;
+        obj.h = BIRD_SPRITE.h;
+        obj.y = CONFIG.BIRD_MID_Y;
+    } else if (type === OBSTACLE_TYPE.BIRD_LOW) {
+        obj.w = BIRD_SPRITE.w;
+        obj.h = BIRD_SPRITE.h;
+        obj.y = CONFIG.BIRD_LOW_Y;
+    }
+
+    return obj;
+}
+
+/** 获取最后生成的障碍物（用于间距校验） */
+function getLastObstacle() {
+    if (game.obstacles.length === 0) return null;
+    return game.obstacles[game.obstacles.length - 1];
+}
+
+/** 障碍物生成与更新 */
+function updateObstacles(dt) {
+    const speed = game.speed;
+
+    // 生成计时器
+    game.spawnTimer += dt;
+    if (game.spawnTimer >= game.nextSpawn) {
+        game.spawnTimer = 0;
+        game.nextSpawn = getSpawnInterval();
+
+        // 间距校验：与最后一个障碍物至少保持 MIN_GAP
+        const last = getLastObstacle();
+        const type = randomObstacleType();
+        const newObj = createObstacle(type);
+
+        if (!last || (CONFIG.CANVAS_WIDTH - last.x) >= getMinGap()) {
+            game.obstacles.push(newObj);
+        }
+        // 不满足间距条件则跳过本次生成，等下一个周期
+    }
+
+    // 移动障碍物并移除屏幕外的
+    for (let i = game.obstacles.length - 1; i >= 0; i--) {
+        const obj = game.obstacles[i];
+        obj.x -= speed * dt;
+
+        // 飞鸟动画计时
+        if (obj.type.startsWith('bird')) {
+            obj.birdTimer += dt;
+            if (obj.birdTimer >= CONFIG.BIRD_FRAME_MS) {
+                obj.birdTimer -= CONFIG.BIRD_FRAME_MS;
+                obj.birdFrame = obj.birdFrame === 0 ? 1 : 0;
+            }
+        }
+
+        // 完全移出左边界则移除
+        if (obj.x + obj.w < -10) {
+            game.obstacles.splice(i, 1);
+        }
+    }
+}
+
+/** 绘制障碍物 */
+function drawObstacles() {
+    const c = colors();
+    ctx.fillStyle = c.sprite;
+
+    for (const obj of game.obstacles) {
+        if (obj.type.startsWith('cactus')) {
+            // 绘制仙人掌
+            let sprite;
+            if (obj.type === OBSTACLE_TYPE.CACTUS_SMALL) sprite = CACTUS_SPRITES.small;
+            else if (obj.type === OBSTACLE_TYPE.CACTUS_LARGE) sprite = CACTUS_SPRITES.large;
+            else sprite = CACTUS_SPRITES.double;
+
+            for (const r of sprite.rects) {
+                ctx.fillRect(obj.x + r.x, obj.y + r.y, r.w, r.h);
+            }
+        } else {
+            // 绘制飞鸟（2 帧动画）
+            const frame = obj.birdFrame === 0 ? BIRD_SPRITE.up : BIRD_SPRITE.down;
+            for (const r of frame) {
+                ctx.fillRect(obj.x + r.x, obj.y + r.y, r.w, r.h);
+            }
+        }
+    }
+}
+
+// ==================== 游戏主循环 ====================
+
+function gameLoop(timestamp) {
+    if (game.lastTime === 0) {
+        game.lastTime = timestamp;
+    }
+
+    let dt = timestamp - game.lastTime;
+    game.lastTime = timestamp;
+
+    // 防止异常 dt：大跳帧（失焦）或负值（计时器不同步）
+    if (dt > 1000 || dt < 0) {
+        dt = 16.67; // 限制为约 1 帧
+    }
+
+    // PLAYING 状态下更新逻辑
+    if (game.state === STATE.PLAYING) {
+        update(dt);
+    }
+
+    // 碰撞闪烁计时器递减（所有状态都执行，确保闪烁能消失）
+    if (game.flashTimer > 0) {
+        game.flashTimer -= dt;
+    }
+
+    // 渲染
+    render();
+    game.frameCount++;
+
+    requestAnimationFrame(gameLoop);
+}
+
+// ==================== 启动 ====================
+
+function init() {
+    // 加载最高分
+    game.highScore = loadHighScore();
+
+    // 初始化恐龙状态
+    game.dino.y = CONFIG.DINO_GROUND_Y;
+    game.dino.vy = 0;
+    game.dino.state = 'stand';
+
+    // 初始化碰撞
+    game.flashTimer = 0;
+
+    // 初始化场景
+    game.groundOffset = 0;
+    initClouds();
+
+    // 初始化障碍物
+    game.obstacles = [];
+    game.spawnTimer = 0;
+    game.nextSpawn = getSpawnInterval();
+
+    // 绑定输入
+    setupInput();
+
+    // 启动主循环
+    game.lastTime = 0;
+    requestAnimationFrame(gameLoop);
+}
+
+// DOM 加载完成后初始化
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+} else {
+    init();
+}
+</script>
+
+</body>
+</html>

@@ -1,0 +1,14 @@
+# Dino Runner — Chrome 离线小恐龙跑酷游戏
+# 纯 HTML5 Canvas 实现，无需任何外部依赖
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+
+# Temp
+*.tmp
+*.log
